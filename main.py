@@ -23,7 +23,7 @@ def main():
 
     from core.audio_pipeline import AudioPipeline
     from core.transcriber import Transcriber
-    from core.text_processor import TextProcessor
+    from core.text_processor import TextProcessor, detect_edit_command
     from core.text_injector import TextInjector
     from core.hotkey_manager import HotkeyManager
     from ui.bubble import Bubble, BubbleState
@@ -120,6 +120,17 @@ def main():
                 self._set_state.emit(BubbleState.IDLE)
                 return
 
+            # Check for edit command
+            edit_command = detect_edit_command(raw_text)
+            if edit_command and self._last_text:
+                edited = self._processor.process_edit(self._last_text, edit_command)
+                if edited:
+                    self._injector.undo_and_replace(edited)
+                    self._last_text = edited
+                self._set_state.emit(BubbleState.IDLE)
+                return
+
+            # Normal flow
             cleaned, uncertain = self._processor.process(raw_text)
             self._injector.inject(cleaned)
             self._last_text = cleaned

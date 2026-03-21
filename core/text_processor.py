@@ -5,6 +5,37 @@ from google import genai
 
 log = logging.getLogger(__name__)
 
+_EDIT_PREFIXES = ["correction", "correctie", "edit", "bewerk"]
+
+_EDIT_PROMPT = """Apply the following edit command to the text.
+Return ONLY the edited text, nothing else.
+Preserve the language of the original text.
+
+Original text:
+{original}
+
+Edit command: {command}"""
+
+
+def detect_edit_command(raw_text: str) -> str | None:
+    """Check if text starts with an edit command prefix.
+
+    Returns the command (without prefix) or None.
+    """
+    lower = raw_text.strip().lower()
+    for prefix in _EDIT_PREFIXES:
+        if lower.startswith(prefix):
+            command = raw_text.strip()[len(prefix):].strip()
+            if command and command[0] in ":,":
+                command = command[1:].strip()
+            return command if command else None
+    return None
+
+
+def build_edit_prompt(original_text: str, command: str) -> str:
+    """Build the LLM prompt for applying an edit command to existing text."""
+    return _EDIT_PROMPT.format(original=original_text, command=command)
+
 
 _UNCLEAR_RE = re.compile(r"\{\{unclear\}\}(.+?)\{\{/unclear\}\}")
 
@@ -56,18 +87,41 @@ class TextProcessor:
         """Clean raw transcript. Returns (cleaned_text, uncertain_words)."""
         if not raw_text.strip():
             return "", []
+        prompt = self._build_prompt(raw_text)
+        result = self._call_llm(prompt)
+        if result:
+            return parse_response(result)
+        return raw_text.strip(), []
+
+    def process_edit(self, original_text: str, command: str) -> str:
+        """Apply a spoken edit command to existing text via LLM."""
+        prompt = build_edit_prompt(original_text, command)
+        result = self._call_llm(prompt)
+        return result.strip()
+
+    # -- private --
+
+    def _call_llm(self, prompt: str) -> str:
+        """Send prompt to LLM (Gemini first, local fallback). Returns raw text."""
         try:
             if self._gemini_client:
-                return self._process_gemini(raw_text)
+                response = self._gemini_client.models.generate_content(
+                    model="gemini-2.5-flash-lite", contents=prompt
+                )
+                return response.text
         except Exception as e:
             log.warning("Gemini failed: %s", e)
         try:
-            return self._process_local(raw_text)
+            if self._local_llm is None:
+                self._local_llm = _load_local_llm()
+            response = self._local_llm.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1024,
+            )
+            return response["choices"][0]["message"]["content"]
         except Exception as e:
             log.warning("Local LLM failed: %s", e)
-        return raw_text.strip(), []
-
-    # -- private --
+        return ""
 
     def _build_prompt(self, raw_text: str) -> str:
         if self._vocabulary_manager:
@@ -82,24 +136,6 @@ class TextProcessor:
                 vocab_block = ""
         system = build_system_prompt(vocab_block)
         return f"{system}\n\nTranscript: {raw_text}"
-
-    def _process_gemini(self, raw_text: str) -> tuple[str, list[str]]:
-        prompt = self._build_prompt(raw_text)
-        response = self._gemini_client.models.generate_content(
-            model="gemini-2.5-flash-lite", contents=prompt
-        )
-        return parse_response(response.text)
-
-    def _process_local(self, raw_text: str) -> tuple[str, list[str]]:
-        if self._local_llm is None:
-            self._local_llm = _load_local_llm()
-        prompt = self._build_prompt(raw_text)
-        response = self._local_llm.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=1024,
-        )
-        text = response["choices"][0]["message"]["content"]
-        return parse_response(text)
 
 
 def _load_local_llm():
