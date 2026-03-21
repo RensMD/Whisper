@@ -138,3 +138,51 @@ class AudioPipeline(QObject):
                     self.segment_ready.emit(np.concatenate(current_segment))
                     current_segment = []
                     silence_chunks = 0
+
+
+class SegmentMergeBuffer:
+    """Accumulates audio segments and merges those with short gaps between them.
+
+    Instead of treating every 0.6s silence as a hard boundary, this buffer
+    keeps segments together when the user is just pausing to think.
+    Segments with gaps exceeding merge_threshold_sec are kept separate.
+    """
+
+    def __init__(self, merge_threshold_sec: float = 2.0, sample_rate: int = 16000):
+        self._threshold = merge_threshold_sec
+        self._sr = sample_rate
+        self._groups: list[list[np.ndarray]] = []
+        self._current_group: list[np.ndarray] = []
+        self._pending_gap: float = 0.0
+
+    def add_segment(self, audio: np.ndarray):
+        if self._current_group and self._pending_gap > self._threshold:
+            self._groups.append(self._current_group)
+            self._current_group = []
+            self._pending_gap = 0.0
+        elif self._current_group and self._pending_gap > 0:
+            silence = np.zeros(int(self._pending_gap * self._sr), dtype=np.float32)
+            self._current_group.append(silence)
+            self._pending_gap = 0.0
+
+        self._current_group.append(audio)
+
+    def add_gap(self, duration_sec: float):
+        self._pending_gap += duration_sec
+
+    def flush(self) -> list[np.ndarray]:
+        if self._current_group:
+            self._groups.append(self._current_group)
+            self._current_group = []
+        result = []
+        for group in self._groups:
+            if group:
+                result.append(np.concatenate(group))
+        self._groups = []
+        self._pending_gap = 0.0
+        return result
+
+    def reset(self):
+        self._groups = []
+        self._current_group = []
+        self._pending_gap = 0.0
