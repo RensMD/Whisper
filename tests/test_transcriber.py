@@ -79,3 +79,53 @@ class TestInitialPrompt:
         text, confidence = result
         assert isinstance(text, str)
         assert isinstance(confidence, list)
+
+
+# Append to existing tests/test_transcriber.py
+
+CONFIDENCE_THRESHOLD = 0.6  # match the constant in transcriber.py
+
+class TestConfidenceExtraction:
+    def test_extracts_word_confidence(self, mock_whisper_model):
+        word1 = MagicMock()
+        word1.word = "Hello"
+        word1.probability = 0.95
+        word2 = MagicMock()
+        word2.word = "world"
+        word2.probability = 0.4
+
+        segment = MagicMock()
+        segment.text = " Hello world"
+        segment.words = [word1, word2]
+        mock_whisper_model.transcribe.return_value = ([segment], MagicMock(language="en"))
+
+        t = Transcriber(mock_whisper_model)
+        t.start_session()
+        text, low_confidence = t._transcribe_segment(np.zeros(16000, dtype=np.float32))
+        assert "Hello" in text
+        assert "world" in [w["word"] for w in low_confidence]
+
+    def test_confidence_threshold(self, mock_whisper_model):
+        word1 = MagicMock()
+        word1.word = "confident"
+        word1.probability = 0.85
+        segment = MagicMock()
+        segment.text = " confident"
+        segment.words = [word1]
+        mock_whisper_model.transcribe.return_value = ([segment], MagicMock(language="en"))
+
+        t = Transcriber(mock_whisper_model)
+        t.start_session()
+        _, low_confidence = t._transcribe_segment(np.zeros(16000, dtype=np.float32))
+        assert len(low_confidence) == 0
+
+    def test_no_words_returns_empty_confidence(self, mock_whisper_model):
+        segment = MagicMock()
+        segment.text = " Hello"
+        segment.words = []
+        mock_whisper_model.transcribe.return_value = ([segment], MagicMock(language="en"))
+
+        t = Transcriber(mock_whisper_model)
+        t.start_session()
+        _, low_confidence = t._transcribe_segment(np.zeros(16000, dtype=np.float32))
+        assert low_confidence == []

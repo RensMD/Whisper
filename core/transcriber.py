@@ -13,6 +13,8 @@ MIN_SEGMENT_SECONDS = 0.3
 MAX_CHARS_PER_SECOND = 28
 # Max chars of previous transcription to include in initial_prompt
 MAX_PREVIOUS_TEXT_CHARS = 200
+# Words below this probability are considered uncertain
+CONFIDENCE_THRESHOLD = 0.6
 
 
 class Transcriber(QObject):
@@ -87,11 +89,13 @@ class Transcriber(QObject):
             language=None,
             vad_filter=False,          # we already did VAD
             condition_on_previous_text=False,  # prevent hallucination snowball
+            word_timestamps=True,
         )
         if initial_prompt is not None:
             transcribe_kwargs["initial_prompt"] = initial_prompt
 
-        segments, _info = self._model.transcribe(audio, **transcribe_kwargs)
+        segments_gen, _info = self._model.transcribe(audio, **transcribe_kwargs)
+        segments = list(segments_gen)  # consume generator once; needed for two-pass iteration
         text = " ".join(s.text.strip() for s in segments if s.text.strip())
         if not text:
             return "", []
@@ -110,8 +114,15 @@ class Transcriber(QObject):
         else:
             self._previous_text = text
 
-        # confidence_data filled in Task 4
-        return text, []
+        # Extract low-confidence words
+        low_confidence: list[dict] = []
+        for seg in segments:
+            if hasattr(seg, 'words') and seg.words:
+                for w in seg.words:
+                    if hasattr(w, 'probability') and w.probability < CONFIDENCE_THRESHOLD:
+                        low_confidence.append({"word": w.word.strip(), "probability": w.probability})
+
+        return text, low_confidence
 
     def _worker_loop(self) -> None:
         while self._running:
