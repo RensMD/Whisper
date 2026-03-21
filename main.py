@@ -28,7 +28,7 @@ def main():
     from core.hotkey_manager import HotkeyManager
     from ui.bubble import Bubble, BubbleState
     from ui.tray import TrayIcon
-    from ui.correction_dialog import CorrectionDialog
+    from ui.correction_dialog import CorrectionPanel
     from core.vocabulary_manager import VocabularyManager
     from utils.config import load_config, save_config
 
@@ -44,6 +44,7 @@ def main():
             self._config = load_config()
             self._vocabulary = VocabularyManager("vocabulary.json")
             self._last_text = ""
+            self._last_confidence: list[dict] = []
 
             # -- core (transcriber passed in, loaded before QApplication) --
             self._audio = AudioPipeline(device=self._config.get("microphone"))
@@ -59,7 +60,7 @@ def main():
             # -- UI --
             self._bubble = Bubble()
             self._tray = TrayIcon(self._config)
-            self._correction = CorrectionDialog(self._bubble)
+            self._correction = CorrectionPanel(self._bubble)
 
             # -- wiring --
             # Cross-thread signals → UI
@@ -83,6 +84,7 @@ def main():
             # Bubble click → show last correction; drag → reposition balloon
             self._bubble.clicked.connect(self._on_correction_request)
             self._bubble.moved.connect(self._correction.reposition)
+            self._bubble.menu_edit_vocabulary.connect(self._tray._open_vocabulary)
 
             # Correction learning
             self._correction.correction_accepted.connect(self._on_correction)
@@ -121,10 +123,15 @@ def main():
             cleaned, uncertain = self._processor.process(raw_text)
             self._injector.inject(cleaned)
             self._last_text = cleaned
+            self._last_confidence = confidence_data
             self._set_state.emit(BubbleState.IDLE)
 
-            if uncertain:
-                self._show_correction.emit(cleaned, uncertain)
+            # Merge: low-confidence word strings + LLM uncertain word strings
+            all_uncertain = list(set(
+                [w["word"] for w in confidence_data] + uncertain
+            ))
+            if all_uncertain:
+                self._show_correction.emit(cleaned, all_uncertain)
 
         # -- corrections --
 
@@ -137,7 +144,7 @@ def main():
             self._injector.undo_and_replace(corrected)
             self._last_text = corrected
 
-            new_corrections = CorrectionDialog.extract_corrections(original, corrected)
+            new_corrections = CorrectionPanel.extract_corrections(original, corrected)
             if new_corrections:
                 for wrong, right in new_corrections.items():
                     self._vocabulary.add_correction(wrong, right)

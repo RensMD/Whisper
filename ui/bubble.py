@@ -3,8 +3,8 @@ import math
 from enum import Enum
 
 from PyQt6.QtCore import Qt, QPointF, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QRadialGradient
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtGui import QAction, QColor, QPainter, QPainterPath, QRadialGradient
+from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
 
 class BubbleState(Enum):
@@ -37,6 +37,7 @@ class Bubble(QWidget):
 
     clicked = pyqtSignal()
     moved = pyqtSignal()
+    menu_edit_vocabulary = pyqtSignal()
 
     SIZE = 56
     _N_LOBES = 8
@@ -51,6 +52,7 @@ class Bubble(QWidget):
         self._lobe_speeds = [0.12 + 0.06 * i for i in range(self._N_LOBES)]
         self._drag_start = None
         self._drag_offset = None
+        self._hovered = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -127,6 +129,10 @@ class Bubble(QWidget):
         elif self._state == BubbleState.PROCESSING:
             self._paint_processing(p, cx, cy)
 
+        # Three-dots overlay when hovering in IDLE state
+        if self._hovered and self._state == BubbleState.IDLE:
+            self._paint_dots(p)
+
         p.end()
 
     def _paint_idle(self, p: QPainter, cx: float, cy: float) -> None:
@@ -145,6 +151,17 @@ class Bubble(QWidget):
         # Specular highlight
         p.setBrush(QColor(255, 255, 255, 18))
         p.drawEllipse(QPointF(cx, cy - 4), 9, 6)
+
+    def _paint_dots(self, p: QPainter) -> None:
+        """Paint three vertical dots (ellipsis menu indicator) in top-right."""
+        dot_r = 1.8
+        dx = self.width() - 10
+        dy_start = 12
+        spacing = 5.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 180))
+        for i in range(3):
+            p.drawEllipse(QPointF(dx, dy_start + i * spacing), dot_r, dot_r)
 
     def _paint_recording(self, p: QPainter, cx: float, cy: float) -> None:
         # Outer glow
@@ -244,6 +261,31 @@ class Bubble(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._drag_start:
             delta = event.globalPosition().toPoint() - self._drag_start
             if abs(delta.x()) + abs(delta.y()) < 5:
-                self.clicked.emit()
+                # Check if click was on the three-dots area
+                if self._hovered and self._state == BubbleState.IDLE and self._hit_dots(event.position()):
+                    self._show_menu()
+                else:
+                    self.clicked.emit()
             self._drag_start = None
             self._drag_offset = None
+
+    # -- hover / three-dots menu --
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+
+    def _hit_dots(self, pos) -> bool:
+        """Return True if pos is within the three-dots click area."""
+        # Dots are drawn in the top-right quadrant
+        return pos.x() > self.width() * 0.6 and pos.y() < self.height() * 0.5
+
+    def _show_menu(self) -> None:
+        menu = QMenu()
+        menu.addAction("Show correction", self.clicked.emit)
+        menu.addAction("Edit vocabulary\u2026", self.menu_edit_vocabulary.emit)
+        menu.exec(self.mapToGlobal(self.rect().topRight()))
