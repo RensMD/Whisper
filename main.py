@@ -19,7 +19,7 @@ def main():
     import threading
 
     from PyQt6.QtCore import Qt, QObject, pyqtSignal
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QMenu
 
     from core.audio_pipeline import AudioPipeline
     from core.transcriber import Transcriber
@@ -61,6 +61,7 @@ def main():
             self._bubble = Bubble()
             self._tray = TrayIcon(self._config)
             self._correction = CorrectionPanel(self._bubble)
+            self._correction.set_vocabulary_manager(self._vocabulary)
 
             # -- wiring --
             # Cross-thread signals → UI
@@ -84,7 +85,7 @@ def main():
             # Bubble click → show last correction; drag → reposition balloon
             self._bubble.clicked.connect(self._on_correction_request)
             self._bubble.moved.connect(self._correction.reposition)
-            self._bubble.menu_edit_vocabulary.connect(self._tray._open_vocabulary)
+            self._bubble.context_menu_requested.connect(self._show_bubble_menu)
 
             # Correction learning
             self._correction.correction_accepted.connect(self._on_correction)
@@ -161,6 +162,17 @@ def main():
                     self._vocabulary.add_correction(wrong, right)
                 self._vocabulary.save()
                 self._transcriber.set_vocabulary_prompt(self._vocabulary.get_whisper_prompt())
+
+        # -- bubble context menu (right-click) --
+
+        def _show_bubble_menu(self) -> None:
+            menu = QMenu()
+            if self._last_text:
+                menu.addAction("Show correction", self._on_correction_request)
+            menu.addAction("Edit vocabulary\u2026", self._tray._open_vocabulary)
+            menu.addSeparator()
+            menu.addAction("Quit", QApplication.quit)
+            menu.exec(self._bubble.mapToGlobal(self._bubble.rect().topRight()))
 
         # -- settings --
 

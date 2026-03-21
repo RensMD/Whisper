@@ -99,7 +99,7 @@ class VocabularyManager:
 
     def get_whisper_prompt(self) -> str:
         """Generate initial_prompt string for faster-whisper.
-        Contains all known correct terms to bias recognition.
+        Formatted as natural context to avoid confusing the model.
         """
         with self._lock:
             words = set()
@@ -109,7 +109,8 @@ class VocabularyManager:
                 words.add(term)
         if not words:
             return ""
-        return ", ".join(sorted(words))
+        terms = ", ".join(sorted(words))
+        return f"Terms that may appear: {terms}."
 
     def get_llm_vocabulary_block(self) -> str:
         """Generate vocabulary block for LLM system prompt."""

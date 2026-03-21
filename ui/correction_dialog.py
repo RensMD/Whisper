@@ -1,4 +1,4 @@
-import ctypes
+import re
 
 from PyQt6.QtCore import (
     QPropertyAnimation,
@@ -17,6 +17,9 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -28,13 +31,13 @@ class CorrectionPanel(QWidget):
     """Integrated correction panel anchored above the bubble.
 
     Shows editable text with low-confidence words highlighted in amber.
-    Slides in with a fade animation. Does not steal focus.
+    Has a "..." button to expand/collapse the corrections list.
     """
 
     correction_accepted = pyqtSignal(str, str)  # original, corrected
     dismissed = pyqtSignal()
 
-    MIN_WIDTH = 60
+    MIN_WIDTH = 200
     MAX_WIDTH = 420
     TAIL_H = 10
     RADIUS = 12
@@ -45,6 +48,8 @@ class CorrectionPanel(QWidget):
         self._bubble = bubble
         self._original_text = ""
         self._fade_anim: QPropertyAnimation | None = None
+        self._vocabulary_manager = None
+        self._corrections_visible = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -52,7 +57,6 @@ class CorrectionPanel(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         mx = self.PAD
         layout = QVBoxLayout(self)
@@ -80,37 +84,47 @@ class CorrectionPanel(QWidget):
         self._text_edit.document().contentsChanged.connect(self._toggle_buttons)
         layout.addWidget(self._text_edit)
 
-        # --- Button row: accept (checkmark) + dismiss (cross) ---
+        # --- Button row: accept + dots + dismiss ---
         self._btn_container = QWidget()
         btn_row = QHBoxLayout(self._btn_container)
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
-        btn_row.addStretch()
 
-        btn_style_accept = (
-            "QPushButton { background: #6366F1; color: white; border: none; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 14px; "
-            "font-family: 'Segoe UI', sans-serif; font-weight: 600; }"
-            "QPushButton:hover { background: #818CF8; }"
-        )
-        btn_style_dismiss = (
+        _btn_small = (
             "QPushButton { background: rgba(0,0,0,0.06); color: rgba(30,30,35,0.6); "
             "border: none; border-radius: 6px; padding: 4px 10px; font-size: 14px; "
             "font-family: 'Segoe UI', sans-serif; }"
             "QPushButton:hover { background: rgba(0,0,0,0.10); }"
         )
+        _btn_accent = (
+            "QPushButton { background: #6366F1; color: white; border: none; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 14px; "
+            "font-family: 'Segoe UI', sans-serif; font-weight: 600; }"
+            "QPushButton:hover { background: #818CF8; }"
+        )
+
+        # Three-dots button (toggle corrections list)
+        self._dots_btn = QPushButton("\u2026")  # ellipsis character
+        self._dots_btn.setFixedSize(32, 26)
+        self._dots_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._dots_btn.setStyleSheet(_btn_small)
+        self._dots_btn.setToolTip("Show/hide corrections")
+        self._dots_btn.clicked.connect(self._toggle_corrections_list)
+        btn_row.addWidget(self._dots_btn)
+
+        btn_row.addStretch()
 
         self._accept_btn = QPushButton("\u2713")
         self._accept_btn.setFixedSize(32, 26)
         self._accept_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._accept_btn.setStyleSheet(btn_style_accept)
+        self._accept_btn.setStyleSheet(_btn_accent)
         self._accept_btn.setToolTip("Accept (Ctrl+Enter)")
         self._accept_btn.clicked.connect(self.accept_and_close)
 
         self._dismiss_btn = QPushButton("\u2717")
         self._dismiss_btn.setFixedSize(32, 26)
         self._dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._dismiss_btn.setStyleSheet(btn_style_dismiss)
+        self._dismiss_btn.setStyleSheet(_btn_small)
         self._dismiss_btn.setToolTip("Dismiss (Escape)")
         self._dismiss_btn.clicked.connect(self._dismiss)
 
@@ -118,22 +132,42 @@ class CorrectionPanel(QWidget):
         btn_row.addWidget(self._dismiss_btn)
         layout.addWidget(self._btn_container)
 
-    # -- focus prevention (Windows) --
+        # --- Corrections list (hidden by default) ---
+        self._corrections_container = QWidget()
+        corr_layout = QVBoxLayout(self._corrections_container)
+        corr_layout.setContentsMargins(0, 4, 0, 0)
+        corr_layout.setSpacing(2)
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        try:
-            hwnd = int(self.winId())
-            GWL_EXSTYLE = -20
-            WS_EX_NOACTIVATE = 0x08000000
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            ctypes.windll.user32.SetWindowLongW(
-                hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE
-            )
-        except Exception:
-            pass
+        corr_header = QHBoxLayout()
+        lbl = QLabel("Learned corrections")
+        lbl.setStyleSheet(
+            "QLabel { color: rgba(30,30,35,0.5); font-size: 11px; "
+            "font-family: 'Segoe UI', sans-serif; font-weight: 600; }"
+        )
+        corr_header.addWidget(lbl)
+        corr_header.addStretch()
+        corr_layout.addLayout(corr_header)
+
+        self._corrections_list = QListWidget()
+        self._corrections_list.setMaximumHeight(150)
+        self._corrections_list.setStyleSheet(
+            "QListWidget { background: rgba(0,0,0,0.03); border: none; "
+            "border-radius: 6px; font-size: 12px; font-family: 'Segoe UI', sans-serif; "
+            "color: rgba(30,30,35,0.8); padding: 2px; }"
+            "QListWidget::item { padding: 3px 6px; border-radius: 3px; }"
+            "QListWidget::item:selected { background: rgba(99,102,241,0.12); }"
+        )
+        self._corrections_list.itemDoubleClicked.connect(self._on_correction_double_click)
+        corr_layout.addWidget(self._corrections_list)
+
+        self._corrections_container.hide()
+        layout.addWidget(self._corrections_container)
 
     # -- public API --
+
+    def set_vocabulary_manager(self, vm) -> None:
+        """Set the VocabularyManager for displaying corrections."""
+        self._vocabulary_manager = vm
 
     def show_correction(self, text: str, uncertain_words: list[str]) -> None:
         self._original_text = text
@@ -141,6 +175,8 @@ class CorrectionPanel(QWidget):
         self._text_edit.setPlainText(text)
         self._highlight_uncertain(uncertain_words)
         self._toggle_buttons()
+        self._corrections_visible = False
+        self._corrections_container.hide()
         self._fit_height()
         self._position_above_bubble()
         self._animate_in()
@@ -180,19 +216,18 @@ class CorrectionPanel(QWidget):
             return
         fmt = QTextCharFormat()
         fmt.setBackground(QColor(251, 191, 36, 90))  # amber highlight
-        text_lower = self._text_edit.toPlainText().lower()
+        text = self._text_edit.toPlainText()
         cursor = self._text_edit.textCursor()
         for word in words:
-            start = 0
-            wl = word.lower()
-            while True:
-                idx = text_lower.find(wl, start)
-                if idx == -1:
-                    break
-                cursor.setPosition(idx)
-                cursor.setPosition(idx + len(word), QTextCursor.MoveMode.KeepAnchor)
+            w = word.strip()
+            if len(w) < 3:  # skip very short words ("a", "is", "de")
+                continue
+            # Word-boundary matching to avoid partial matches
+            pattern = re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE)
+            for match in pattern.finditer(text):
+                cursor.setPosition(match.start())
+                cursor.setPosition(match.end(), QTextCursor.MoveMode.KeepAnchor)
                 cursor.mergeCharFormat(fmt)
-                start = idx + len(word)
 
     def _scale_width(self, text: str) -> None:
         fm = self._text_edit.fontMetrics()
@@ -203,8 +238,52 @@ class CorrectionPanel(QWidget):
 
     def _toggle_buttons(self) -> None:
         changed = self._text_edit.toPlainText() != self._original_text
-        # Always show dismiss; only show accept when text changed
         self._accept_btn.setVisible(changed)
+
+    def _toggle_corrections_list(self) -> None:
+        """Expand/collapse the corrections list."""
+        self._corrections_visible = not self._corrections_visible
+        if self._corrections_visible:
+            self._populate_corrections_list()
+            self._corrections_container.show()
+            # Widen to show corrections comfortably
+            self.setFixedWidth(max(self.width(), 320))
+        else:
+            self._corrections_container.hide()
+        self._fit_height()
+        self._position_above_bubble()
+
+    def _populate_corrections_list(self) -> None:
+        """Fill the corrections list from VocabularyManager."""
+        self._corrections_list.clear()
+        if not self._vocabulary_manager:
+            item = QListWidgetItem("No vocabulary manager connected")
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            self._corrections_list.addItem(item)
+            return
+
+        corrections = self._vocabulary_manager.get_corrections()
+        if not corrections:
+            item = QListWidgetItem("No corrections learned yet")
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            self._corrections_list.addItem(item)
+            return
+
+        for wrong, entry in sorted(corrections.items()):
+            correct = entry.get("correct", "?")
+            count = entry.get("count", 0)
+            text = f'"{wrong}" \u2192 "{correct}"  ({count}x)'
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, wrong)
+            self._corrections_list.addItem(item)
+
+    def _on_correction_double_click(self, item: QListWidgetItem) -> None:
+        """Double-click a correction to remove it."""
+        wrong = item.data(Qt.ItemDataRole.UserRole)
+        if wrong and self._vocabulary_manager:
+            self._vocabulary_manager.remove_correction(wrong)
+            self._vocabulary_manager.save()
+            self._populate_corrections_list()
 
     def _fit_height(self) -> None:
         avail_w = self.width() - 2 * self.PAD
@@ -213,8 +292,9 @@ class CorrectionPanel(QWidget):
         text_h = max(16, min(200, int(doc_h) + 4))
         self._text_edit.setFixedHeight(text_h)
         btn_h = self._btn_container.sizeHint().height() + 4
-        total_pad = self.PAD + self.TAIL_H + 4 + 4  # top margin + tail + spacing + bottom
-        self.setFixedHeight(text_h + btn_h + total_pad)
+        corr_h = self._corrections_container.sizeHint().height() + 4 if self._corrections_visible else 0
+        total_pad = self.PAD + self.TAIL_H + 4 + 4
+        self.setFixedHeight(text_h + btn_h + corr_h + total_pad)
 
     def _position_above_bubble(self) -> None:
         bg = self._bubble.geometry()
@@ -281,10 +361,8 @@ class CorrectionPanel(QWidget):
             super().keyPressEvent(event)
 
 
-
-# Backward-compatible alias for existing imports
+# Backward-compatible alias
 CorrectionDialog = CorrectionPanel
 
-# Backward compat: keep extract_corrections accessible as CorrectionPanel.extract_corrections
 from core.vocabulary_manager import extract_corrections as _extract_corrections
 CorrectionPanel.extract_corrections = staticmethod(_extract_corrections)
