@@ -11,6 +11,8 @@ log = logging.getLogger(__name__)
 MIN_SEGMENT_SECONDS = 0.3
 # Real speech tops out around 15-20 chars/sec; hallucinations blast past this
 MAX_CHARS_PER_SECOND = 28
+# Max chars of previous transcription to include in initial_prompt
+MAX_PREVIOUS_TEXT_CHARS = 200
 
 
 class Transcriber(QObject):
@@ -25,10 +27,19 @@ class Transcriber(QObject):
         self._results: list[str] = []
         self._worker: threading.Thread | None = None
         self._running = False
+        self._vocabulary_prompt: str = ""
+        self._previous_text: str = ""
+        self._confidence_data: list[dict] = []
+
+    def set_vocabulary_prompt(self, prompt: str) -> None:
+        """Set vocabulary terms to bias Whisper recognition."""
+        self._vocabulary_prompt = prompt
 
     def start_session(self) -> None:
         """Begin a new dictation session."""
         self._results = []
+        self._previous_text = ""
+        self._confidence_data = []
         self._running = True
         # Drain queue
         while not self._queue.empty():
@@ -43,13 +54,64 @@ class Transcriber(QObject):
         """Queue an audio segment for transcription."""
         self._queue.put(audio)
 
-    def finalize(self) -> str:
-        """End session, wait for pending segments, return concatenated text."""
+    def finalize(self) -> tuple[str, list[dict]]:
+        """End session, wait for pending segments, return (text, confidence_data)."""
         self._queue.put(None)  # sentinel
         if self._worker:
             self._worker.join(timeout=30)
             self._worker = None
-        return " ".join(self._results)
+        return " ".join(self._results), list(self._confidence_data)
+
+    def _transcribe_segment(self, audio: np.ndarray) -> tuple[str, list[dict]]:
+        """Transcribe a single audio segment; return (text, confidence_data).
+
+        Callable directly for testing without the worker thread.
+        Updates internal previous-text context for initial_prompt chaining.
+        """
+        duration = len(audio) / 16000
+        if duration < MIN_SEGMENT_SECONDS:
+            log.debug("Skipping tiny segment (%.2fs)", duration)
+            return "", []
+
+        # Build initial_prompt: vocabulary terms + tail of previous transcription
+        parts: list[str] = []
+        if self._vocabulary_prompt:
+            parts.append(self._vocabulary_prompt)
+        if self._previous_text:
+            tail = self._previous_text[-MAX_PREVIOUS_TEXT_CHARS:]
+            parts.append(tail)
+        initial_prompt = " ".join(parts) if parts else None
+
+        transcribe_kwargs = dict(
+            beam_size=5,
+            language=None,
+            vad_filter=False,          # we already did VAD
+            condition_on_previous_text=False,  # prevent hallucination snowball
+        )
+        if initial_prompt is not None:
+            transcribe_kwargs["initial_prompt"] = initial_prompt
+
+        segments, _info = self._model.transcribe(audio, **transcribe_kwargs)
+        text = " ".join(s.text.strip() for s in segments if s.text.strip())
+        if not text:
+            return "", []
+
+        # Hallucination guard: text way too long for audio duration
+        if len(text) > duration * MAX_CHARS_PER_SECOND:
+            log.warning(
+                "Hallucination rejected: %d chars from %.1fs audio (%.0f c/s)",
+                len(text), duration, len(text) / duration,
+            )
+            return "", []
+
+        # Chain context for subsequent segments
+        if self._previous_text:
+            self._previous_text = (self._previous_text + " " + text)[-MAX_PREVIOUS_TEXT_CHARS:]
+        else:
+            self._previous_text = text
+
+        # confidence_data filled in Task 4
+        return text, []
 
     def _worker_loop(self) -> None:
         while self._running:
@@ -58,29 +120,10 @@ class Transcriber(QObject):
                 self._running = False
                 break
 
-            duration = len(audio) / 16000
-            if duration < MIN_SEGMENT_SECONDS:
-                log.debug("Skipping tiny segment (%.2fs)", duration)
-                continue
-
-            segments, info = self._model.transcribe(
-                audio,
-                beam_size=5,
-                language=None,
-                vad_filter=False,  # we already did VAD
-                condition_on_previous_text=False,  # prevent hallucination snowball
-            )
-            text = " ".join(s.text.strip() for s in segments if s.text.strip())
+            text, confidence = self._transcribe_segment(audio)
             if not text:
                 continue
 
-            # Hallucination guard: text way too long for audio duration
-            if len(text) > duration * MAX_CHARS_PER_SECOND:
-                log.warning(
-                    "Hallucination rejected: %d chars from %.1fs audio (%.0f c/s)",
-                    len(text), duration, len(text) / duration,
-                )
-                continue
-
             self._results.append(text)
+            self._confidence_data.extend(confidence)
             self.segment_transcribed.emit(text)
