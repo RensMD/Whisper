@@ -1,8 +1,39 @@
 """Centralized vocabulary management with confidence tracking and prompt generation."""
 
+import difflib
 import json
 import os
 from threading import Lock
+
+
+def extract_corrections(original: str, corrected: str) -> dict[str, str]:
+    """Extract word-level corrections using sequence matching.
+
+    Returns dict of {wrong_phrase: correct_phrase}.
+    Handles single words, multi-word phrases, and case changes.
+    """
+    orig_words = original.split()
+    orig_lower = [w.lower() for w in orig_words]
+    corr_words = corrected.split()
+    corr_lower = [w.lower() for w in corr_words]
+
+    matcher = difflib.SequenceMatcher(None, orig_lower, corr_lower)
+    corrections = {}
+
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "replace":
+            wrong = " ".join(orig_lower[i1:i2])
+            right = " ".join(corr_words[j1:j2])  # preserve corrected case
+            if wrong != right.lower():
+                corrections[wrong] = right
+        elif op == "equal":
+            # Detect case-only changes (lowered forms match, but original case differs)
+            for k, m in zip(range(i1, i2), range(j1, j2)):
+                if orig_words[k] != corr_words[m] and corr_words[m] != corr_lower[m]:
+                    # Only learn if corrected form is intentionally cased (not just lowercase)
+                    corrections[orig_lower[k]] = corr_words[m]
+
+    return corrections
 
 
 class VocabularyManager:
@@ -70,22 +101,24 @@ class VocabularyManager:
         """Generate initial_prompt string for faster-whisper.
         Contains all known correct terms to bias recognition.
         """
-        words = set()
-        for entry in self._corrections.values():
-            words.add(entry["correct"])
-        for term in self._terms:
-            words.add(term)
+        with self._lock:
+            words = set()
+            for entry in self._corrections.values():
+                words.add(entry["correct"])
+            for term in self._terms:
+                words.add(term)
         if not words:
             return ""
         return ", ".join(sorted(words))
 
     def get_llm_vocabulary_block(self) -> str:
         """Generate vocabulary block for LLM system prompt."""
-        lines = []
-        for wrong, entry in self._corrections.items():
-            lines.append(f'- "{entry["correct"]}" (not "{wrong}")')
-        for term in self._terms:
-            lines.append(f'- "{term}"')
+        with self._lock:
+            lines = []
+            for wrong, entry in self._corrections.items():
+                lines.append(f'- "{entry["correct"]}" (not "{wrong}")')
+            for term in self._terms:
+                lines.append(f'- "{term}"')
         if not lines:
             return ""
         return "\n".join(lines)

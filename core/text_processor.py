@@ -48,7 +48,7 @@ class TextProcessor:
         if api_key:
             self._gemini_client = genai.Client(api_key=api_key)
 
-    def set_vocabulary_manager(self, vm) -> None:
+    def set_vocabulary_manager(self, vm: "VocabularyManager") -> None:
         """Use a VocabularyManager for prompt generation."""
         self._vocabulary_manager = vm
 
@@ -66,9 +66,6 @@ class TextProcessor:
         except Exception as e:
             log.warning("Local LLM failed: %s", e)
         return raw_text.strip(), []
-
-    def update_vocabulary(self, vocabulary: dict) -> None:
-        self._vocabulary = vocabulary
 
     # -- private --
 

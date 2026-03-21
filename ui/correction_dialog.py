@@ -1,5 +1,4 @@
 import ctypes
-import difflib
 
 from PyQt6.QtCore import (
     QPropertyAnimation,
@@ -281,23 +280,11 @@ class CorrectionPanel(QWidget):
         else:
             super().keyPressEvent(event)
 
-    @staticmethod
-    def extract_corrections(original: str, corrected: str) -> dict[str, str]:
-        """Diff original vs corrected text, return {wrong: right} pairs."""
-        orig = original.lower().split()
-        corr_words = corrected.split()
-        corr_lower = [w.lower() for w in corr_words]
-
-        result: dict[str, str] = {}
-        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(
-            None, orig, corr_lower
-        ).get_opcodes():
-            if op == "replace":
-                key = " ".join(orig[i1:i2])
-                val = " ".join(corr_words[j1:j2])
-                result[key] = val
-        return result
 
 
 # Backward-compatible alias for existing imports
 CorrectionDialog = CorrectionPanel
+
+# Backward compat: keep extract_corrections accessible as CorrectionPanel.extract_corrections
+from core.vocabulary_manager import extract_corrections as _extract_corrections
+CorrectionPanel.extract_corrections = staticmethod(_extract_corrections)

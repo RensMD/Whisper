@@ -29,7 +29,7 @@ def main():
     from ui.bubble import Bubble, BubbleState
     from ui.tray import TrayIcon
     from ui.correction_dialog import CorrectionPanel
-    from core.vocabulary_manager import VocabularyManager
+    from core.vocabulary_manager import VocabularyManager, extract_corrections
     from utils.config import load_config, save_config
 
     class WhisperApp(QObject):
@@ -144,7 +144,7 @@ def main():
             self._injector.undo_and_replace(corrected)
             self._last_text = corrected
 
-            new_corrections = CorrectionPanel.extract_corrections(original, corrected)
+            new_corrections = extract_corrections(original, corrected)
             if new_corrections:
                 for wrong, right in new_corrections.items():
                     self._vocabulary.add_correction(wrong, right)
