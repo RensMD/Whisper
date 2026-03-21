@@ -29,7 +29,8 @@ def main():
     from ui.bubble import Bubble, BubbleState
     from ui.tray import TrayIcon
     from ui.correction_dialog import CorrectionDialog
-    from utils.config import load_config, save_config, load_vocabulary, save_vocabulary
+    from core.vocabulary_manager import VocabularyManager
+    from utils.config import load_config, save_config
 
     class WhisperApp(QObject):
         """Orchestrates all components."""
@@ -41,16 +42,17 @@ def main():
         def __init__(self, transcriber: Transcriber):
             super().__init__()
             self._config = load_config()
-            self._vocabulary = load_vocabulary()
+            self._vocabulary = VocabularyManager("vocabulary.json")
             self._last_text = ""
 
             # -- core (transcriber passed in, loaded before QApplication) --
             self._audio = AudioPipeline(device=self._config.get("microphone"))
             self._transcriber = transcriber
+            self._transcriber.set_vocabulary_prompt(self._vocabulary.get_whisper_prompt())
             self._processor = TextProcessor(
                 api_key=self._config.get("gemini_api_key", ""),
-                vocabulary=self._vocabulary,
             )
+            self._processor.set_vocabulary_manager(self._vocabulary)
             self._injector = TextInjector()
             self._hotkey = HotkeyManager()
 
@@ -111,12 +113,12 @@ def main():
             threading.Thread(target=self._finalize, daemon=True).start()
 
         def _finalize(self) -> None:
-            raw = self._transcriber.finalize()
-            if not raw.strip():
+            raw_text, confidence_data = self._transcriber.finalize()
+            if not raw_text.strip():
                 self._set_state.emit(BubbleState.IDLE)
                 return
 
-            cleaned, uncertain = self._processor.process(raw)
+            cleaned, uncertain = self._processor.process(raw_text)
             self._injector.inject(cleaned)
             self._last_text = cleaned
             self._set_state.emit(BubbleState.IDLE)
@@ -137,9 +139,10 @@ def main():
 
             new_corrections = CorrectionDialog.extract_corrections(original, corrected)
             if new_corrections:
-                self._vocabulary["corrections"].update(new_corrections)
-                save_vocabulary(self._vocabulary)
-                self._processor.update_vocabulary(self._vocabulary)
+                for wrong, right in new_corrections.items():
+                    self._vocabulary.add_correction(wrong, right)
+                self._vocabulary.save()
+                self._transcriber.set_vocabulary_prompt(self._vocabulary.get_whisper_prompt())
 
         # -- settings --
 

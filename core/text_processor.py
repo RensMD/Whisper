@@ -40,12 +40,17 @@ def parse_response(text: str) -> tuple[str, list[str]]:
 class TextProcessor:
     """LLM post-processing: Gemini primary, local Qwen3-4B fallback."""
 
-    def __init__(self, api_key: str, vocabulary: dict):
-        self._vocabulary = vocabulary
+    def __init__(self, api_key: str, vocabulary: dict | None = None):
+        self._vocabulary = vocabulary or {}
+        self._vocabulary_manager = None
         self._gemini_client = None
         self._local_llm = None
         if api_key:
             self._gemini_client = genai.Client(api_key=api_key)
+
+    def set_vocabulary_manager(self, vm) -> None:
+        """Use a VocabularyManager for prompt generation."""
+        self._vocabulary_manager = vm
 
     def process(self, raw_text: str) -> tuple[str, list[str]]:
         """Clean raw transcript. Returns (cleaned_text, uncertain_words)."""
@@ -68,12 +73,16 @@ class TextProcessor:
     # -- private --
 
     def _build_prompt(self, raw_text: str) -> str:
-        corrections = self._vocabulary.get("corrections", {})
-        if corrections:
-            lines = [f'- "{v}" (not "{k}")' for k, v in corrections.items()]
-            vocab_block = "\n".join(lines)
+        if self._vocabulary_manager:
+            vocab_block = self._vocabulary_manager.get_llm_vocabulary_block()
         else:
-            vocab_block = ""
+            # Fallback: old dict-based approach
+            corrections = self._vocabulary.get("corrections", {})
+            if corrections:
+                lines = [f'- "{v}" (not "{k}")' for k, v in corrections.items()]
+                vocab_block = "\n".join(lines)
+            else:
+                vocab_block = ""
         system = build_system_prompt(vocab_block)
         return f"{system}\n\nTranscript: {raw_text}"
 
