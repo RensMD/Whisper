@@ -10,6 +10,9 @@ _EDIT_PREFIXES = ["correction", "correctie", "edit", "bewerk"]
 _EDIT_PROMPT = """Apply the following edit command to the text.
 Return ONLY the edited text, nothing else.
 Preserve the language of the original text.
+Preserve all content outside the requested edit.
+Do not remove neighboring sentence fragments or unrelated text.
+Keep spacing clean at the edit boundary. Never introduce double spaces.
 
 Original text:
 {original}
@@ -50,12 +53,88 @@ _SYSTEM_PROMPT = """Clean up this speech transcript. Rules:
 - Output ONLY the cleaned text, nothing else."""
 
 
-def build_system_prompt(vocabulary_block: str) -> str:
+_LITERAL_INSERTS = {
+    "new line": "\n",
+    "newline": "\n",
+    "line break": "\n",
+    "new paragraph": "\n\n",
+    "paragraph break": "\n\n",
+    "nieuwe regel": "\n",
+    "nieuwe lijn": "\n",
+    "nieuwe paragraaf": "\n\n",
+}
+
+_SYSTEM_PROMPT = """Clean up this speech transcript. Rules:
+- Fix grammar and punctuation. Remove filler words (um, uh, eh, hmm, like, you know, basically).
+- If the speaker corrects themselves (says "no," "sorry," "I mean," or restarts a phrase), keep ONLY the final corrected version. Remove the discarded wording.
+- Convert spoken punctuation to symbols: "comma" -> , "period"/"full stop" -> . "question mark" -> ? "exclamation mark" -> ! "new line"/"new paragraph" -> newline. "colon" -> : "semicolon" -> ;
+- If the entire utterance is only "new line"/"newline"/"new paragraph", output only the matching newline characters.
+- This text may be inserted into existing text. Preserve any needed single leading/trailing space or newline at the boundary, but never output double spaces.
+- Use vocabulary spellings exactly when you recognize a match. For uncertain proper nouns NOT in vocabulary, wrap in {{unclear}}word{{/unclear}}.
+- Code references: preserve as-is (variable_name, fileName.py, myFunction()).
+- Preserve meaning exactly. Do not add, remove, or rephrase content.
+- Match the input language (Dutch or English).
+- Output ONLY the cleaned text, nothing else."""
+
+def build_system_prompt(vocabulary_block: str, selection_context: str = "") -> str:
     """Build the full system prompt, optionally appending a vocabulary block."""
     parts = [_SYSTEM_PROMPT]
     if vocabulary_block:
         parts.append(f"\nVocabulary:\n{vocabulary_block}")
+    if selection_context.strip():
+        parts.append(
+            "\nSelected text in the target app. Use this only as context for "
+            "likely intended words or domain terms. Do NOT rewrite, summarize, "
+            "or quote it unless the transcript clearly indicates that:\n"
+            f"{selection_context.strip()}"
+        )
     return "\n".join(parts)
+
+
+def detect_literal_insert(raw_text: str) -> str | None:
+    normalized = " ".join(raw_text.replace("-", " ").strip().lower().split())
+    return _LITERAL_INSERTS.get(normalized)
+
+
+def _collapse_edge_whitespace(value: str) -> str:
+    if not value:
+        return ""
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    newline_count = normalized.count("\n")
+    if newline_count:
+        return "\n" * min(newline_count, 2)
+    return " "
+
+
+def normalize_output_text(text: str) -> str:
+    if not text:
+        return ""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    body = normalized
+    leading_ws = ""
+    trailing_ws = ""
+
+    leading_match = re.match(r"^[ \t\n]+", body)
+    if leading_match:
+        leading_ws = leading_match.group(0)
+        body = body[len(leading_ws):]
+
+    trailing_match = re.search(r"[ \t\n]+$", body)
+    if trailing_match:
+        trailing_ws = trailing_match.group(0)
+        body = body[: trailing_match.start()]
+
+    body = re.sub(r"[ \t]+\n", "\n", body)
+    body = re.sub(r"\n[ \t]+", "\n", body)
+
+    if body:
+        return (
+            f"{_collapse_edge_whitespace(leading_ws)}"
+            f"{body}"
+            f"{_collapse_edge_whitespace(trailing_ws)}"
+        )
+    return _collapse_edge_whitespace(leading_ws + trailing_ws)
 
 
 def parse_response(text: str) -> tuple[str, list[str]]:
@@ -65,7 +144,7 @@ def parse_response(text: str) -> tuple[str, list[str]]:
     """
     uncertain = _UNCLEAR_RE.findall(text)
     clean = _UNCLEAR_RE.sub(r"\1", text)
-    return clean.strip(), uncertain
+    return normalize_output_text(clean), uncertain
 
 
 class TextProcessor:
@@ -83,21 +162,24 @@ class TextProcessor:
         """Use a VocabularyManager for prompt generation."""
         self._vocabulary_manager = vm
 
-    def process(self, raw_text: str) -> tuple[str, list[str]]:
+    def process(self, raw_text: str, selection_context: str = "") -> tuple[str, list[str]]:
         """Clean raw transcript. Returns (cleaned_text, uncertain_words)."""
         if not raw_text.strip():
             return "", []
-        prompt = self._build_prompt(raw_text)
+        literal_insert = detect_literal_insert(raw_text)
+        if literal_insert is not None:
+            return literal_insert, []
+        prompt = self._build_prompt(raw_text, selection_context=selection_context)
         result = self._call_llm(prompt)
         if result:
             return parse_response(result)
-        return raw_text.strip(), []
+        return normalize_output_text(raw_text), []
 
     def process_edit(self, original_text: str, command: str) -> str:
         """Apply a spoken edit command to existing text via LLM."""
         prompt = build_edit_prompt(original_text, command)
         result = self._call_llm(prompt)
-        return result.strip()
+        return normalize_output_text(result)
 
     # -- private --
 
@@ -123,7 +205,7 @@ class TextProcessor:
             log.warning("Local LLM failed: %s", e)
         return ""
 
-    def _build_prompt(self, raw_text: str) -> str:
+    def _build_prompt(self, raw_text: str, selection_context: str = "") -> str:
         if self._vocabulary_manager:
             vocab_block = self._vocabulary_manager.get_llm_vocabulary_block()
         else:
@@ -134,7 +216,7 @@ class TextProcessor:
                 vocab_block = "\n".join(lines)
             else:
                 vocab_block = ""
-        system = build_system_prompt(vocab_block)
+        system = build_system_prompt(vocab_block, selection_context=selection_context)
         return f"{system}\n\nTranscript: {raw_text}"
 
 

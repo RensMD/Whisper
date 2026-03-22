@@ -9,8 +9,10 @@ log = logging.getLogger(__name__)
 
 # Audio shorter than this is almost certainly not real speech
 MIN_SEGMENT_SECONDS = 0.3
-# Real speech tops out around 15-20 chars/sec; hallucinations blast past this
-MAX_CHARS_PER_SECOND = 28
+# Real speech tops out around 15-20 chars/sec; keep some margin for punctuation/code.
+MAX_CHARS_PER_SECOND = 22
+# Spoken English/Dutch is usually well below this; hallucinations often exceed it.
+MAX_WORDS_PER_SECOND = 5.0
 # Max chars of previous transcription to include in initial_prompt
 MAX_PREVIOUS_TEXT_CHARS = 200
 # Words below this probability are considered uncertain
@@ -30,6 +32,7 @@ class Transcriber(QObject):
         self._worker: threading.Thread | None = None
         self._running = False
         self._vocabulary_prompt: str = ""
+        self._session_prompt: str = ""
         self._previous_text: str = ""
         self._confidence_data: list[dict] = []
 
@@ -37,18 +40,25 @@ class Transcriber(QObject):
         """Set vocabulary terms to bias Whisper recognition."""
         self._vocabulary_prompt = prompt
 
-    def start_session(self) -> None:
-        """Begin a new dictation session."""
-        self._results = []
-        self._previous_text = ""
-        self._confidence_data = []
-        self._running = True
-        # Drain queue
+    def clear_queue(self) -> None:
+        """Drain any stale segments from a previous session."""
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
+
+    def start_session(self, session_prompt: str = "") -> None:
+        """Begin a new dictation session.
+
+        Does NOT drain the queue — early-captured segments from
+        recording_preparing are valid and should be transcribed.
+        """
+        self._results = []
+        self._session_prompt = session_prompt.strip()
+        self._previous_text = ""
+        self._confidence_data = []
+        self._running = True
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker.start()
 
@@ -79,6 +89,8 @@ class Transcriber(QObject):
         parts: list[str] = []
         if self._vocabulary_prompt:
             parts.append(self._vocabulary_prompt)
+        if self._session_prompt:
+            parts.append(self._session_prompt)
         if self._previous_text:
             tail = self._previous_text[-MAX_PREVIOUS_TEXT_CHARS:]
             parts.append(tail)
@@ -100,11 +112,17 @@ class Transcriber(QObject):
         if not text:
             return "", []
 
-        # Hallucination guard: text way too long for audio duration
-        if len(text) > duration * MAX_CHARS_PER_SECOND:
+        # Hallucination guards: text density wildly above plausible speech rate.
+        word_count = len(text.split())
+        if (
+            len(text) > duration * MAX_CHARS_PER_SECOND
+            or word_count > duration * MAX_WORDS_PER_SECOND
+        ):
             log.warning(
-                "Hallucination rejected: %d chars from %.1fs audio (%.0f c/s)",
-                len(text), duration, len(text) / duration,
+                "Hallucination rejected: %d chars, %d words from %.1fs audio",
+                len(text),
+                word_count,
+                duration,
             )
             return "", []
 

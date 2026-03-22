@@ -25,6 +25,10 @@ class TestVocabularyLoad:
         path = tmp_path / "vocabulary.json"
         vm = VocabularyManager(str(path))
         assert vm.get_corrections() == {}
+        assert vm.get_terms() == []
+        assert path.exists()
+        data = json.loads(path.read_text())
+        assert data == {"corrections": {}, "terms": []}
 
 
 class TestVocabularyCorrections:

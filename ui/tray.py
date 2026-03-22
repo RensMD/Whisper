@@ -7,8 +7,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_VOCAB_PATH = os.path.join(_BASE_DIR, "vocabulary.json")
+from utils.config import get_vocabulary_path
 
 
 class TrayIcon(QSystemTrayIcon):
@@ -102,7 +101,7 @@ class TrayIcon(QSystemTrayIcon):
 
     @staticmethod
     def _open_vocabulary() -> None:
-        subprocess.Popen(["notepad.exe", _VOCAB_PATH])
+        subprocess.Popen(["notepad.exe", get_vocabulary_path()])
 
 
 def _set_autostart(enabled: bool) -> None:
@@ -117,10 +116,14 @@ def _set_autostart(enabled: bool) -> None:
         )
         name = "WhisperDictation"
         if enabled:
-            # Use pythonw.exe (no console window at boot)
-            exe = sys.executable.replace("python.exe", "pythonw.exe")
-            script = os.path.join(_BASE_DIR, "main.py")
-            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, f'"{exe}" "{script}"')
+            if getattr(sys, "frozen", False):
+                command = f'"{sys.executable}"'
+            else:
+                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                exe = sys.executable.replace("python.exe", "pythonw.exe")
+                script = os.path.join(base_dir, "main.py")
+                command = f'"{exe}" "{script}"'
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, command)
         else:
             try:
                 winreg.DeleteValue(key, name)

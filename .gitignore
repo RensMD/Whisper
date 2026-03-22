@@ -1,6 +1,17 @@
 __pycache__/
+.pytest_cache/
 *.pyc
 config.json
+/vocabulary.json
+/PLAN.md
+/CLAUDE.md
+/docs/superpowers/
 models/
 .cache/
 .claude/
+.codex/
+.tmp/
+.venv/
+build/
+dist/
+installer/Output/

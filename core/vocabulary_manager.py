@@ -5,6 +5,11 @@ import json
 import os
 from threading import Lock
 
+_DEFAULT_VOCABULARY = {
+    "corrections": {},
+    "terms": [],
+}
+
 
 def extract_corrections(original: str, corrected: str) -> dict[str, str]:
     """Extract word-level corrections using sequence matching.
@@ -42,7 +47,20 @@ class VocabularyManager:
         self._lock = Lock()
         self._corrections: dict[str, dict] = {}  # key -> {"correct": str, "count": int}
         self._terms: list[str] = []
+        self._ensure_exists()
         self._load()
+
+    def _ensure_exists(self):
+        directory = os.path.dirname(self._path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        if os.path.exists(self._path):
+            return
+        try:
+            with open(self._path, "w", encoding="utf-8") as f:
+                json.dump(_DEFAULT_VOCABULARY, f, indent=2, ensure_ascii=False)
+        except OSError:
+            pass
 
     def _load(self):
         if not os.path.exists(self._path):

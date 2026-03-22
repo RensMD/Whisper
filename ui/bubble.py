@@ -2,8 +2,8 @@ import ctypes
 import math
 from enum import Enum
 
-from PyQt6.QtCore import Qt, QPointF, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QRadialGradient
+from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
 from PyQt6.QtWidgets import QApplication, QWidget
 
 
@@ -11,29 +11,51 @@ class BubbleState(Enum):
     IDLE = 0
     RECORDING = 1
     PROCESSING = 2
+    READY = 3
 
 
-# Blue palette (idle / start)
 _B_CENTER = (129, 140, 248)
 _B_MID = (99, 102, 241)
 _B_EDGE = (100, 80, 220)
 _B_GLOW = (99, 102, 241, 25)
 
-# Dark red-purple palette (recording heat)
 _R_CENTER = (225, 75, 120)
 _R_MID = (185, 40, 85)
 _R_EDGE = (145, 30, 100)
 _R_GLOW = (185, 40, 85, 25)
 
+_O_CENTER = (236, 146, 78)
+_O_MID = (214, 108, 44)
+_O_EDGE = (176, 76, 24)
+_O_GLOW = (214, 108, 44, 28)
+
+_Y_CENTER = (241, 213, 82)
+_Y_MID = (224, 183, 46)
+_Y_EDGE = (188, 147, 16)
+_Y_GLOW = (224, 183, 46, 30)
+
+_G_CENTER = (66, 188, 143)
+_G_MID = (38, 153, 112)
+_G_EDGE = (23, 120, 87)
+_G_GLOW = (38, 153, 112, 28)
+
+_MODE_PALETTES = {
+    "normal": (_R_CENTER, _R_MID, _R_EDGE, _R_GLOW),
+    "correction": (_O_CENTER, _O_MID, _O_EDGE, _O_GLOW),
+    "redictate": (_Y_CENTER, _Y_MID, _Y_EDGE, _Y_GLOW),
+}
+
 
 def _lerp(a, b, t):
-    """Interpolate between two RGB/RGBA tuples."""
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
 
 
+def mode_palette(mode: str) -> tuple[tuple[int, ...], ...]:
+    return _MODE_PALETTES.get(mode, _MODE_PALETTES["normal"])
+
+
 class Bubble(QWidget):
-    """Floating overlay: round blue blob (idle), morphing color-shifting blob
-    (recording), orbiting dots (processing)."""
+    """Floating overlay with idle, recording, processing, and ready states."""
 
     clicked = pyqtSignal()
     moved = pyqtSignal()
@@ -45,9 +67,11 @@ class Bubble(QWidget):
     def __init__(self):
         super().__init__()
         self._state = BubbleState.IDLE
+        self._mode = "normal"
         self._audio_level = 0.0
         self._phase = 0.0
-        self._color_t = 0.0  # 0 = blue, 1 = red — smooth transition
+        self._color_t = 0.0
+        self._ready_t = 0.0
         self._lobe_levels = [0.0] * self._N_LOBES
         self._lobe_speeds = [0.12 + 0.06 * i for i in range(self._N_LOBES)]
         self._drag_start = None
@@ -67,54 +91,59 @@ class Bubble(QWidget):
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(33)  # ~30 fps
-
-    # -- public API --
+        self._timer.start(33)
 
     def set_state(self, state: BubbleState) -> None:
         if self._state == state:
             return
         self._state = state
-        if state == BubbleState.IDLE:
+        if state in (BubbleState.IDLE, BubbleState.READY):
             self._audio_level = 0.0
             self._lobe_levels = [0.0] * self._N_LOBES
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode if mode in _MODE_PALETTES else "normal"
 
     def set_audio_level(self, level: float) -> None:
         self._audio_level = min(1.0, level * 12)
 
-    # -- internals --
-
     def _position_default(self) -> None:
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.center().x() - self.width() // 2,
-                  screen.bottom() - self.height() - 12)
+        self.move(
+            screen.center().x() - self.width() // 2,
+            screen.bottom() - self.height() - 12,
+        )
 
     def _tick(self) -> None:
         self._phase += 0.08
-        # Per-lobe smoothing
         for i in range(self._N_LOBES):
             self._lobe_levels[i] += (self._audio_level - self._lobe_levels[i]) * self._lobe_speeds[i]
-        # Color transition: warm up while recording, cool down otherwise
         if self._state == BubbleState.RECORDING:
             self._color_t += (1.0 - self._color_t) * 0.04
         else:
             self._color_t += (0.0 - self._color_t) * 0.06
+        ready_target = 1.0 if self._state == BubbleState.READY else 0.0
+        self._ready_t += (ready_target - self._ready_t) * 0.08
         self.update()
 
-    # -- colors at current blend --
-
     def _grad(self, cx: float, cy: float, radius: float) -> QRadialGradient:
-        t = self._color_t
+        ready = self._ready_t
+        base_center = _lerp(_B_CENTER, _G_CENTER, ready)
+        base_mid = _lerp(_B_MID, _G_MID, ready)
+        base_edge = _lerp(_B_EDGE, _G_EDGE, ready)
+        active_center, active_mid, active_edge, _ = mode_palette(self._mode)
+        center = _lerp(base_center, active_center, self._color_t)
+        mid = _lerp(base_mid, active_mid, self._color_t)
+        edge = _lerp(base_edge, active_edge, self._color_t)
         grad = QRadialGradient(cx, cy - 3, radius)
-        grad.setColorAt(0, QColor(*_lerp(_B_CENTER, _R_CENTER, t)))
-        grad.setColorAt(0.5, QColor(*_lerp(_B_MID, _R_MID, t)))
-        grad.setColorAt(1, QColor(*_lerp(_B_EDGE, _R_EDGE, t)))
+        grad.setColorAt(0, QColor(*center))
+        grad.setColorAt(0.5, QColor(*mid))
+        grad.setColorAt(1, QColor(*edge))
         return grad
 
     def _glow_color(self) -> QColor:
-        return QColor(*_lerp(_B_GLOW, _R_GLOW, self._color_t))
-
-    # -- painting --
+        base = _lerp(_B_GLOW, _G_GLOW, self._ready_t)
+        return QColor(*_lerp(base, mode_palette(self._mode)[3], self._color_t))
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -127,6 +156,8 @@ class Bubble(QWidget):
             self._paint_recording(p, cx, cy)
         elif self._state == BubbleState.PROCESSING:
             self._paint_processing(p, cx, cy)
+        elif self._state == BubbleState.READY:
+            self._paint_ready(p, cx, cy)
 
         p.end()
 
@@ -134,51 +165,80 @@ class Bubble(QWidget):
         breath = 0.97 + 0.03 * math.sin(self._phase * 0.5)
         r = 18 * breath
 
-        # Glow
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(self._glow_color())
         p.drawEllipse(QPointF(cx, cy), r + 3, r + 3)
 
-        # Round blob body — same gradient as recording but perfectly round
         p.setBrush(self._grad(cx, cy, r * 1.3))
         p.drawEllipse(QPointF(cx, cy), r, r)
 
-        # Specular highlight
         p.setBrush(QColor(255, 255, 255, 18))
         p.drawEllipse(QPointF(cx, cy - 4), 9, 6)
 
     def _paint_recording(self, p: QPainter, cx: float, cy: float) -> None:
-        # Outer glow
         glow = self._blob_path(cx, cy, 48, 21, 7)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(self._glow_color())
         p.drawPath(glow)
 
-        # Main blob
         blob = self._blob_path(cx, cy, 48, 18, 6)
         p.setBrush(self._grad(cx, cy, 24))
         p.drawPath(blob)
 
-        # Specular highlight
         p.setBrush(QColor(255, 255, 255, 20))
         p.drawEllipse(QPointF(cx, cy - 4), 9, 6)
 
-    def _blob_path(self, cx: float, cy: float, n: int,
-                   base_r: float, max_disp: float) -> QPainterPath:
-        """Build organic blob. Each of 8 lobes has its own energy level."""
+    def _paint_processing(self, p: QPainter, cx: float, cy: float) -> None:
+        pulse = 0.96 + 0.04 * math.sin(self._phase * 1.5)
+        r = 18 * pulse
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._grad(cx, cy, r * 1.3))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+
+        orbit_r = 13.0
+        for i in range(3):
+            angle = self._phase * 2.5 + i * (math.tau / 3)
+            dot_r = 2.8 - i * 0.4
+            dx = cx + orbit_r * math.cos(angle)
+            dy = cy + orbit_r * math.sin(angle)
+            p.setBrush(QColor(255, 255, 255, 220 - i * 50))
+            p.drawEllipse(QPointF(dx, dy), dot_r, dot_r)
+
+    def _paint_ready(self, p: QPainter, cx: float, cy: float) -> None:
+        pulse = 0.98 + 0.02 * math.sin(self._phase * 1.2)
+        r = 18 * pulse
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._glow_color())
+        p.drawEllipse(QPointF(cx, cy), r + 3, r + 3)
+
+        p.setBrush(self._grad(cx, cy, r * 1.3))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+
+        pen = QPen(QColor(255, 255, 255, 240), 2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(int(cx - 8), int(cy - 6), 16, 16, 4, 4)
+        p.drawRoundedRect(int(cx - 4), int(cy - 10), 8, 5, 2, 2)
+        p.drawLine(QPointF(cx, cy - 2), QPointF(cx, cy + 3))
+        p.drawLine(QPointF(cx - 3, cy), QPointF(cx, cy + 3))
+        p.drawLine(QPointF(cx + 3, cy), QPointF(cx, cy + 3))
+        p.drawLine(QPointF(cx - 4, cy + 6.5), QPointF(cx + 4, cy + 6.5))
+
+    def _blob_path(self, cx: float, cy: float, n: int, base_r: float, max_disp: float) -> QPainterPath:
         nl = self._N_LOBES
         path = QPainterPath()
         for i in range(n):
             angle = (i / n) * math.tau
-
-            # Interpolate between the two nearest lobe levels
             lobe_pos = (i / n) * nl
             lo = int(lobe_pos) % nl
             hi = (lo + 1) % nl
             frac = lobe_pos - int(lobe_pos)
             level = self._lobe_levels[lo] * (1 - frac) + self._lobe_levels[hi] * frac
 
-            # Two wobble frequencies — asymmetric, organic
             wobble = (
                 0.6 * math.sin(angle * 3 + self._phase * 1.4)
                 + 0.4 * math.sin(angle * 5 - self._phase * 0.9)
@@ -195,41 +255,18 @@ class Bubble(QWidget):
         path.closeSubpath()
         return path
 
-    def _paint_processing(self, p: QPainter, cx: float, cy: float) -> None:
-        pulse = 0.96 + 0.04 * math.sin(self._phase * 1.5)
-        r = 18 * pulse
-
-        # Base circle with blended color
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(self._grad(cx, cy, r * 1.3))
-        p.drawEllipse(QPointF(cx, cy), r, r)
-
-        # 3 orbiting dots
-        orbit_r = 13.0
-        for i in range(3):
-            angle = self._phase * 2.5 + i * (math.tau / 3)
-            dot_r = 2.8 - i * 0.4
-            dx = cx + orbit_r * math.cos(angle)
-            dy = cy + orbit_r * math.sin(angle)
-            p.setBrush(QColor(255, 255, 255, 220 - i * 50))
-            p.drawEllipse(QPointF(dx, dy), dot_r, dot_r)
-
-    # -- focus prevention (Windows) --
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         try:
             hwnd = int(self.winId())
-            GWL_EXSTYLE = -20
-            WS_EX_NOACTIVATE = 0x08000000
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            g_wl_exstyle = -20
+            ws_ex_noactivate = 0x08000000
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, g_wl_exstyle)
             ctypes.windll.user32.SetWindowLongW(
-                hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE
+                hwnd, g_wl_exstyle, style | ws_ex_noactivate
             )
         except Exception:
             pass
-
-    # -- drag / click --
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -250,5 +287,4 @@ class Bubble(QWidget):
             self._drag_offset = None
 
     def contextMenuEvent(self, event) -> None:
-        """Right-click → context menu with settings."""
         self.context_menu_requested.emit()

@@ -63,6 +63,15 @@ class TestInitialPrompt:
         t._transcribe_segment(fake_audio)
         mock_whisper_model.transcribe.assert_called_once()
 
+    def test_session_prompt_is_included(self, mock_whisper_model, fake_audio):
+        t = Transcriber(mock_whisper_model)
+        t.start_session(session_prompt="Selected context words")
+        t._transcribe_segment(fake_audio)
+
+        call_kwargs = mock_whisper_model.transcribe.call_args
+        prompt = call_kwargs.kwargs.get("initial_prompt") or call_kwargs[1].get("initial_prompt")
+        assert "Selected context words" in prompt
+
     def test_finalize_returns_tuple(self, mock_whisper_model, fake_audio):
         """finalize() should return (text, confidence_data)."""
         t = Transcriber(mock_whisper_model)
@@ -128,4 +137,19 @@ class TestConfidenceExtraction:
         t = Transcriber(mock_whisper_model)
         t.start_session()
         _, low_confidence = t._transcribe_segment(np.zeros(16000, dtype=np.float32))
+        assert low_confidence == []
+
+
+class TestHallucinationGuard:
+    def test_rejects_text_with_implausible_word_density(self, mock_whisper_model):
+        segment = MagicMock()
+        segment.text = " one two three four five six seven"
+        segment.words = []
+        mock_whisper_model.transcribe.return_value = ([segment], MagicMock(language="en"))
+
+        t = Transcriber(mock_whisper_model)
+        t.start_session()
+        text, low_confidence = t._transcribe_segment(np.zeros(16000, dtype=np.float32))
+
+        assert text == ""
         assert low_confidence == []
